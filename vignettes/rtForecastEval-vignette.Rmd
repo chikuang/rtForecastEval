@@ -128,7 +128,7 @@ library(ggplot2)
 library(tibble)
 library(MASS)
 nsamp <- 100 # number of in-game events
-ngame <- 100 # number of games
+ngame <- 200 # number of games (README example uses the same for comparable figures)
 
 #' Parameter for generating the eigenvalues, and p-values
 D <- 10 # Number of eigenvalues to keep
@@ -244,9 +244,9 @@ tibble(
 
 ### A simple calibration (reliability) view at one time
 
-The previous figure tracks **skill** (which forecaster loses less Brier loss over time). A complementary check is **marginal calibration**: within a narrow time slice, do predicted probabilities match observed event frequencies? The paper’s NBA figures use richer calibration **surfaces** (time × forecast × residual); here we only **bin** forecasts at a single grid point (closest to mid-game, \(t \approx 0.5\)) and plot mean outcome vs mean forecast — a standard reliability diagram.
+The previous figure tracks **skill** (which forecaster loses less Brier loss over time). A complementary check is **marginal calibration**: within a narrow time slice, do predicted probabilities match observed event frequencies? **Grey vertical** segments show a **95% central range** for \(\bar Y\) under **H₀** in each bin: \(n\bar Y \sim \mathrm{Binomial}(n, p)\) with \(p = \overline{\hat p}\), using **exact** `qbinom` bounds (avoiding asymmetric normal approximation + clipping that can distort small-sample bands). The paper’s NBA figures use richer calibration **surfaces** (time × forecast × residual); here we only **bin** forecasts at a single grid point (closest to mid-game, \(t \approx 0.5\)) and plot mean outcome vs mean forecast — a standard reliability diagram.
 
-```{r calibration-reliability, fig.width = 7.5, fig.height = 4, fig.cap = "Binned reliability diagram at a fixed grid (closest to 0.5): mean outcome vs mean forecast for A and B. Points near the diagonal indicate better marginal calibration at that time."}
+```{r calibration-reliability, fig.width = 7.5, fig.height = 4, fig.cap = "Binned reliability diagram at a fixed grid (closest to 0.5): mean outcome vs mean forecast for A and B; grey bars are exact 95% central Binomial range for mean(Y) under H0. Points near the diagonal indicate better marginal calibration at that time."}
 g_mid <- df_equ %>%
   distinct(grid) %>%
   slice_min(order_by = abs(grid - 0.5), n = 1) %>%
@@ -274,16 +274,31 @@ rel_binned <- rel_long %>%
     mean_outcome = mean(Y),
     n_games = dplyr::n(),
     .groups = "drop"
+  ) %>%
+  mutate(
+    p_bin = pmin(pmax(mean_forecast, 0), 1),
+    ci_lo = stats::qbinom(0.025, size = n_games, prob = p_bin) / n_games,
+    ci_hi = stats::qbinom(0.975, size = n_games, prob = p_bin) / n_games
   )
 
 ggplot(rel_binned, aes(mean_forecast, mean_outcome)) +
   geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey45") +
+  geom_errorbar(
+    aes(x = mean_forecast, ymin = ci_lo, ymax = ci_hi),
+    width = 0.02,
+    color = "grey55",
+    alpha = 0.85,
+    linewidth = 0.35
+  ) +
   geom_point(aes(size = n_games), alpha = 0.9, color = "darkred") +
   facet_wrap(~forecaster, nrow = 1) +
   coord_fixed(xlim = c(0, 1), ylim = c(0, 1), ratio = 1) +
   labs(
     title = "Binned reliability (calibration) at one grid",
-    subtitle = paste0("Grid = ", signif(g_mid, 3), " (closest to 0.5); 10 quantile bins per forecaster"),
+    subtitle = paste0(
+      "Grid = ", signif(g_mid, 3),
+      " (closest to 0.5); grey: exact 95% Binomial range for mean(Y) under H0"
+    ),
     x = "Mean forecast in bin",
     y = "Mean outcome (Y) in bin",
     size = "Games"
@@ -292,5 +307,130 @@ ggplot(rel_binned, aes(mean_forecast, mean_outcome)) +
   theme(
     panel.grid.minor = ggplot2::element_blank(),
     plot.title = ggplot2::element_text(face = "bold")
+  )
+```
+
+### Reliability with shared bins (two standard diagrams)
+
+The facet reliability figure above uses **separate** decile bins per forecaster. Here we bin the **same games** with **equal-width** cuts of the **midpoint** \(m = (\hat p_A + \hat p_B)/2\), then plot **one classical reliability diagram per forecaster** (mean forecast vs mean outcome, 45° line). **Grey vertical** segments are the **exact Binomial** **95%** central range for \(\bar Y\) under **H0** at each bin’s mean forecast. Overlaying both forecasters in one square is avoided.
+
+```{r reliability-joint-difference, fig.width = 8, fig.height = 4.2, fig.cap = "Shared midpoint bins: two standard reliability diagrams (A and B); grey bars = exact 95% Binomial range for mean(Y) under H0."}
+cal_bins <- slice_t %>%
+  mutate(mid = (phat_A + phat_B) / 2) %>%
+  mutate(bin = cut(mid, breaks = seq(0, 1, length.out = 11), include.lowest = TRUE))
+
+rel_joint <- cal_bins %>%
+  group_by(bin) %>%
+  summarise(
+    mean_forecast_A = mean(phat_A),
+    mean_forecast_B = mean(phat_B),
+    mean_outcome = mean(Y),
+    n_games = dplyr::n(),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(bin)) %>%
+  mutate(
+    p_A = pmin(pmax(mean_forecast_A, 0), 1),
+    p_B = pmin(pmax(mean_forecast_B, 0), 1),
+    ci_lo_A = stats::qbinom(0.025, size = n_games, prob = p_A) / n_games,
+    ci_hi_A = stats::qbinom(0.975, size = n_games, prob = p_A) / n_games,
+    ci_lo_B = stats::qbinom(0.025, size = n_games, prob = p_B) / n_games,
+    ci_hi_B = stats::qbinom(0.975, size = n_games, prob = p_B) / n_games
+  )
+
+rel_joint_long <- rel_joint %>%
+  tidyr::pivot_longer(
+    c(mean_forecast_A, mean_forecast_B),
+    names_to = "which",
+    names_prefix = "mean_forecast_",
+    values_to = "mean_forecast"
+  ) %>%
+  mutate(
+    forecaster = ifelse(which == "A", "Forecaster A", "Forecaster B"),
+    ci_lo = ifelse(which == "A", ci_lo_A, ci_lo_B),
+    ci_hi = ifelse(which == "A", ci_hi_A, ci_hi_B)
+  )
+
+ggplot(rel_joint_long, aes(mean_forecast, mean_outcome)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey45") +
+  geom_errorbar(
+    aes(x = mean_forecast, ymin = ci_lo, ymax = ci_hi),
+    width = 0.02,
+    color = "grey55",
+    alpha = 0.85,
+    linewidth = 0.4
+  ) +
+  geom_point(aes(color = forecaster, size = n_games), alpha = 0.9) +
+  facet_wrap(~forecaster, nrow = 1) +
+  coord_fixed(xlim = c(0, 1), ylim = c(0, 1), ratio = 1) +
+  scale_color_manual(values = c("Forecaster A" = "steelblue", "Forecaster B" = "orangered")) +
+  labs(
+    title = "Reliability: shared midpoint bins (one classical diagram per forecaster)",
+    subtitle = "Bins from cut((phat_A + phat_B) / 2); grey = exact 95% Binomial H0 range for mean(Y)",
+    x = "Mean forecast in bin",
+    y = "Mean outcome (Y) in bin",
+    color = NULL,
+    size = "Games"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = ggplot2::element_blank(),
+    plot.title = ggplot2::element_text(face = "bold"),
+    legend.position = "right"
+  ) +
+  guides(color = "none")
+```
+
+### Comparing calibration between forecasters (error curves)
+
+The reliability diagram shows **levels** on the 45° plot; here we plot **calibration errors** \(\bar Y - \bar{\hat p}_k\) vs bin midpoint. The **dashed** line is \(\bar{\hat p}_B - \bar{\hat p}_A\).
+
+```{r calibration-compare-forecasters, fig.width = 7.5, fig.height = 4.5, fig.cap = "Mean calibration error per forecaster (solid) and difference in mean forecasts (dashed), binned by (phat_A + phat_B) / 2 at the same grid as the reliability figure."}
+cal_compare <- cal_bins %>%
+  group_by(bin) %>%
+  summarise(
+    mid_hat = mean(mid),
+    cal_err_A = mean(Y) - mean(phat_A),
+    cal_err_B = mean(Y) - mean(phat_B),
+    n_games = dplyr::n(),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(bin))
+
+cal_long <- cal_compare %>%
+  tidyr::pivot_longer(
+    c(cal_err_A, cal_err_B),
+    names_to = "which",
+    values_to = "cal_err"
+  ) %>%
+  mutate(
+    which = ifelse(which == "cal_err_A", "A: mean(Y) - phat_A", "B: mean(Y) - phat_B")
+  )
+
+ggplot(cal_long, aes(mid_hat, cal_err, color = which)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey70") +
+  geom_line(linewidth = 0.85) +
+  geom_point(aes(size = n_games), alpha = 0.85) +
+  geom_line(
+    data = cal_compare,
+    aes(mid_hat, cal_err_B - cal_err_A),
+    inherit.aes = FALSE,
+    color = "grey35",
+    linetype = "dashed",
+    linewidth = 0.65
+  ) +
+  labs(
+    title = "Calibration comparison (same midpoint bins)",
+    subtitle = "Solid: mean calibration error per forecaster; dashed: mean(phat_B) - mean(phat_A)",
+    x = "Mean (phat_A + phat_B) / 2 in bin",
+    y = "mean(Y) - mean(phat)",
+    color = "Curve",
+    size = "Games"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = ggplot2::element_blank(),
+    plot.title = ggplot2::element_text(face = "bold"),
+    legend.position = "bottom"
   )
 ```
